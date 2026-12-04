@@ -12,4 +12,5 @@ RUN pnpm install
 RUN pnpm run lint
 RUN pnpm run build
 RUN chmod +x appStartUp.sh
+USER node
 CMD ./appStartUp.sh
