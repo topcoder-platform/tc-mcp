@@ -42,6 +42,27 @@ builddeploy_steps: &builddeploy_steps
       source awsenvconf
       ./psvar-processor.sh -t appenv -p /config/${APPNAME}/deployvar
       source deployvar_env
+      if [ "$DEPLOY_ENV" = DEV ]; then
+        set -eu
+        image_user=$(docker image inspect --format '{{.Config.User}}' "$APPNAME:latest")
+        test "$image_user" = "node"
+        skeleton="$HOME/buildscript/base_template_v2.json"
+        revision=$(aws ecs describe-services --cluster "$AWS_ECS_CLUSTER" --services "$AWS_ECS_SERVICE" --query 'services[0].taskDefinition' --output text)
+        aws ecs describe-task-definition --task-definition "$revision" --query taskDefinition |
+          jq -e --arg app "$AWS_ECS_CONTAINER_NAME" --arg user "$image_user" --slurpfile skeleton "$skeleton" '
+              .containerDefinitions as $containers
+              | ($containers[] | select(.name == $app) | .logConfiguration) as $logs
+              | if $logs.logDriver != "awslogs" or ($containers | length) != 2
+                   then error("expected the application and its TLS sidecar") else . end
+              | ($containers[] | select(.name == "elb-backend-tls")
+                 | .logConfiguration //= $logs) as $proxy
+              | $skeleton[0]
+              | .runtimePlatform = {operatingSystemFamily: "LINUX", cpuArchitecture: "X86_64"}
+              | .containerDefinitions[0].user = $user
+              | .containerDefinitions += [$proxy]
+            ' > "$skeleton.next"
+        mv "$skeleton.next" "$skeleton"
+      fi
       ./master_deploy.sh -d ECS -e $DEPLOY_ENV -t latest -j /config/${APPNAME}/appvar -i ${APPNAME} -p FARGATE
 jobs:
   # Build & Deploy against development backend
